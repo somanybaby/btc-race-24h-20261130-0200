@@ -1,10 +1,18 @@
 // BTC 1-minute swing bot — btc-race-24h-20261130-0200.
 // Long-only. Core: 60-bar return state machine — go long when the 60-minute
 // return exceeds +80 bps, go flat when it falls below -80 bps, hold otherwise.
-// The state machine only flips on a real trend, so it trades rarely (18 orders
-// on the 24 h dev window) and never churns in chop. Overlay: a small momentum
-// shifter that moves the target by up to $100 when the 5-bar return is strong
-// (|return| > 20 bps), so the bot still trades a little in flat stretches.
+// The state machine only flips on a real trend, so it trades rarely and never
+// churns in chop. Overlay: a small momentum shifter that moves the target by
+// up to $100 when the 5-bar return is strong (|return| > 30 bps), so the bot
+// still trades a little in flat stretches — insurance against a 0-trade race
+// window (the flat first half of the dev window still makes 2 trades).
+// Two fixes over the first version, both measured on the local replay:
+//  (1) MOM_T 20 -> 30 bps: the 5-bar return's noise floor is ~20 bps, so a
+//      20 bps trigger fired on noise and churned ~$0.70 of dev P&L away.
+//      30 bps keeps the overlay's insurance role while filtering noise.
+//  (2) the momentum bias no longer latches: when |5-bar return| falls back
+//      under the threshold the bias decays to 0 the same bar, instead of
+//      sitting stale and fighting the core until the opposite signal arrives.
 // Execution is gradual ($150/bar max): a $100 slice pays ~1.6bps of pool
 // impact, a $1,000 block pays ~15.8bps. Pure deterministic arithmetic on bar
 // closes only.
@@ -22,7 +30,7 @@ const OVERLAY = 'mom'; // 'none' | 'mom' | 'grid'
 const GRID_WIN = 20; // grid anchor SMA window (bars)
 const GRID_STEP_BPS = 20; // grid spacing (bps): one $100 slice per step
 const GRID_AMP = 0.3; // max grid weight swing
-const MOM_T = 20; // momentum overlay threshold (bps over MOM_H bars)
+const MOM_T = 30; // momentum overlay threshold (bps over MOM_H bars); was 20, raised to filter 5-bar noise
 const MOM_H = 5; // momentum overlay horizon (bars)
 const MOM_CAP = 100; // max overlay position size (USDC)
 const STEP_USDC = 150; // max USDC moved per bar
@@ -155,7 +163,9 @@ await runBars({
       const band = MOM_CAP / (Number(state.equity) / 1e6);
       if (ret5bps > MOM_T) momBias = band;
       else if (ret5bps < -MOM_T) momBias = -band;
-      // bias decays: only holds while the signal persists; recompute each bar from ret5
+      else momBias = 0; // fresh signal, not a latch: once the 5-bar move fades the
+      // bias clears the same bar instead of sitting stale and fighting the core
+      // until the opposite signal arrives.
       target += momBias;
     }
     if (target > 1) target = 1;
